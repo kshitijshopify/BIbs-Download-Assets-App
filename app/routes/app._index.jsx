@@ -1,9 +1,11 @@
 /* global process */
 import { useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { authenticate } from "../shopify.server";
+import { authenticate, unauthenticated } from "../shopify.server";
 import prisma from "../db.server";
 import { missingRenderDisk } from "../database-url.js";
+import { createAdminGraphql, loadDownloadProducts } from "../lib/download-assets/products.server";
+import { describeError, errorReason } from "../lib/download-assets/error-reason";
 
 // Opening the app once stores the shop's offline session, which the customer-facing
 // /download page needs to read products (unauthenticated.admin).
@@ -11,24 +13,102 @@ export const loader = async ({ request }) => {
   const { session } = await authenticate.admin(request);
   const offlineSession = await prisma.session.findFirst({
     where: { shop: session.shop, isOnline: false },
-    select: { id: true },
+    select: { scope: true },
   });
+
+  // Scopes in shopify.app.toml (SCOPES on Render) that the store has not granted yet.
+  const granted = new Set(
+    String(offlineSession?.scope || session.scope || "")
+      .split(",")
+      .map((scope) => scope.trim())
+      .filter(Boolean),
+  );
+  const missingScopes = String(process.env.SCOPES || "")
+    .split(",")
+    .map((scope) => scope.trim())
+    .filter((scope) => scope && !granted.has(scope) && !granted.has(scope.replace(/^read_/, "write_")));
+
   return {
     shop: session.shop,
     sessionStored: Boolean(offlineSession),
     diskMissing: missingRenderDisk(process.env),
+    missingScopes,
+    selfTest: offlineSession ? await runSelfTest(session.shop) : [],
   };
 };
 
+/**
+ * Runs the Admin API calls of the customer download page with the same stored access
+ * (unauthenticated.admin), so a failure shows here with Shopify's message instead of
+ * only in the server logs.
+ */
+async function runSelfTest(shop) {
+  const results = [];
+  const step = async (label, run) => {
+    try {
+      const note = await run();
+      results.push({ label, ok: true, note: note || "" });
+      return true;
+    } catch (error) {
+      console.error(`[self-test] ${label} failed for ${shop}: ${describeError(error)}`, error);
+      results.push({ label, ok: false, note: `${errorReason(error)}: ${describeError(error)}` });
+      return false;
+    }
+  };
+
+  let graphql;
+  const connected = await step("Stored access", async () => {
+    const { admin } = await unauthenticated.admin(shop);
+    graphql = createAdminGraphql(admin);
+  });
+  if (!connected) return results;
+
+  let productId = null;
+  const productsOk = await step("Read products", async () => {
+    const data = await graphql(`#graphql
+      query DownloadAssetsSelfTestProducts {
+        products(first: 1) {
+          nodes {
+            id
+            title
+          }
+        }
+      }`);
+    productId = data?.products?.nodes?.[0]?.id || null;
+    return productId ? `first product: ${data.products.nodes[0].title}` : "no products";
+  });
+
+  if (productsOk && productId) {
+    await step("Read images & files (download page query)", async () => {
+      const [product] = await loadDownloadProducts(graphql, [productId], { shop });
+      return product ? `${product.assets.length} file(s)` : "product not returned";
+    });
+  }
+
+  await step("Read orders (B2B order lookup)", async () => {
+    const data = await graphql(`#graphql
+      query DownloadAssetsSelfTestOrders {
+        orders(first: 1, reverse: true) {
+          nodes {
+            name
+          }
+        }
+      }`);
+    return data?.orders?.nodes?.[0]?.name ? `newest order: ${data.orders.nodes[0].name}` : "no orders in the last 60 days";
+  });
+
+  return results;
+}
+
 export default function Index() {
-  const { shop, sessionStored, diskMissing } = useLoaderData();
+  const { shop, sessionStored, diskMissing, missingScopes, selfTest } = useLoaderData();
 
   return (
     <s-page heading="Download images & files">
       <s-section heading="Status">
         {sessionStored ? (
           <s-banner tone="success">
-            Customer downloads are ready for {shop}: the app has the access it needs to read the products.
+            The app has stored access for {shop}. The self-test below shows whether the download page can use it.
           </s-banner>
         ) : (
           <s-banner tone="critical">
@@ -36,6 +116,13 @@ export default function Index() {
             this page; if it stays, reinstall the app.
           </s-banner>
         )}
+        {missingScopes.length > 0 ? (
+          <s-banner tone="warning">
+            Permissions not granted on this store yet: {missingScopes.join(", ")}. Downloads that need them fail
+            (code admin_scope). Approve the app&apos;s updated permissions in the Shopify admin (Settings → Apps →
+            bibs-download-asset-app), then reload this page.
+          </s-banner>
+        ) : null}
         {diskMissing ? (
           <s-banner tone="warning">
             The database is not on the Render disk (/var/data). Every deploy or restart deletes the stored access,
@@ -44,6 +131,19 @@ export default function Index() {
           </s-banner>
         ) : null}
       </s-section>
+
+      {selfTest.length > 0 ? (
+        <s-section heading="Self-test (what the customer download page can read)">
+          <s-unordered-list>
+            {selfTest.map((result) => (
+              <s-list-item key={result.label}>
+                <s-text type="strong">{result.ok ? "OK" : "FAILED"}</s-text> · {result.label}
+                {result.note ? ` · ${result.note}` : ""}
+              </s-list-item>
+            ))}
+          </s-unordered-list>
+        </s-section>
+      ) : null}
 
       <s-section heading="What customers see">
         <s-paragraph>

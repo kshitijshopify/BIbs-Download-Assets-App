@@ -7,7 +7,7 @@ import { getStrings } from "../../lib/download-assets/strings.server";
 import { TokenError, verifyCustomerSessionToken } from "../../lib/download-assets/session-token.server";
 import { createAdminGraphql, loadDownloadProducts } from "../../lib/download-assets/products.server";
 import { MAX_PRODUCTS, decodeProductIds } from "../../lib/download-assets/product-ids";
-import { errorReason } from "../../lib/download-assets/error-reason";
+import { describeError, errorReason } from "../../lib/download-assets/error-reason";
 import {
   OrderAccessError,
   loadOrderProductsForCustomer,
@@ -98,10 +98,12 @@ export const loader = async ({ request }) => {
           : "") +
         (reason === "order_not_found"
           ? " Orders older than 60 days need the read_all_orders scope (Shopify approval for Partner apps)."
-          : ""),
+          : "") +
+        ` Details: ${describeError(error)}`,
       error,
     );
-    return data({ ...base, state: "error", reason }, { status: 502, headers: PAGE_HEADERS });
+    const detail = error instanceof OrderAccessError ? "" : describeError(error);
+    return data({ ...base, state: "error", reason, detail }, { status: 502, headers: PAGE_HEADERS });
   }
 };
 
@@ -115,7 +117,7 @@ export const meta = ({ data: loaderData }) => [
 ];
 
 export default function DownloadPage() {
-  const { state, reason, locale, strings, orderName, zipName, products } = useLoaderData();
+  const { state, reason, detail, locale, strings, orderName, zipName, products } = useLoaderData();
 
   return (
     <main className={styles.backdrop} lang={locale}>
@@ -136,7 +138,7 @@ export default function DownloadPage() {
           <ProductDownload strings={strings} products={products} zipName={zipName} />
         ) : (
           <div className={styles.body}>
-            <Notice tone="critical" code={reason}>
+            <Notice tone="critical" code={reason} detail={detail}>
               {strings[state] || strings.error}
             </Notice>
           </div>
@@ -370,7 +372,7 @@ function Thumb({ src }) {
   );
 }
 
-function Notice({ tone, code, children }) {
+function Notice({ tone, code, detail, children }) {
   const Icon = tone === "success" ? CheckIcon : tone === "info" ? InfoIcon : AlertIcon;
   return (
     <p className={`${styles.notice} ${styles[`notice_${tone}`] || ""}`}>
@@ -378,6 +380,7 @@ function Notice({ tone, code, children }) {
       <span>
         {children}
         {code ? <span className={styles.code}>Code: {code}</span> : null}
+        {detail ? <span className={styles.code}>Details: {detail}</span> : null}
       </span>
     </p>
   );

@@ -167,3 +167,20 @@ test("download page error codes", () => {
   assert.equal(errorReason(new Error("fetch failed")), "admin_api");
   assert.equal(errorReason(undefined), "admin_api");
 });
+
+test("error details: HTTP status and Shopify messages, no tokens", async () => {
+  const { describeError } = await import("../app/lib/download-assets/error-reason.js");
+  const http = Object.assign(new Error("Received an error response (401 Unauthorized) from Shopify: token shpat_abc123"), {
+    response: { code: 401, statusText: "Unauthorized" },
+  });
+  assert.equal(errorReason(http), "admin_auth");
+  assert.match(describeError(http), /^HTTP 401 Unauthorized \| Received an error response/);
+  assert.doesNotMatch(describeError(http), /shpat_abc123/);
+
+  const gql = Object.assign(new Error("GraphQL operation failed"), {
+    body: { errors: { graphQLErrors: [{ message: "This app is not approved to access the Customer object." }] } },
+  });
+  assert.equal(errorReason(gql), "admin_scope");
+  assert.equal(describeError(gql), "This app is not approved to access the Customer object.");
+  assert.equal(describeError(undefined), "");
+});
