@@ -14,7 +14,9 @@ name = "bibs-download-asset-app"
 #   files, for the /download page (Admin API).
 # customer_read_orders: the order action extension reads the order's line items
 #   (Customer Account API).
-scopes = "read_products,read_files,customer_read_orders"
+# customer_read_customers, customer_read_companies: B2B orders placed for a company
+#   location are found through the customer's company contacts and locations.
+scopes = "read_products,read_files,customer_read_orders,customer_read_customers,customer_read_companies"
 
 [webhooks]
 api_version = "2027-01"

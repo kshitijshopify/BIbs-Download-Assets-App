@@ -8,6 +8,10 @@ How it works:
 
 1. Before the first render, `src/download-link.js` reads the order's line items from the
    Customer Account API (`customer_read_orders`) and collects the product IDs.
+   `order(id:)` only returns orders the customer placed; a B2B order placed for their
+   company location (by another contact or staff) is found through
+   `customer.companyContacts.locations.orders` (`customer_read_customers`,
+   `customer_read_companies`).
 2. The button links to `<APP_URL>/download?t=<session token>&p=<product ids>&o=<order>&l=<language>`
    and opens it in a new tab. The session token lasts five minutes, so the link is
    refreshed every minute.

@@ -9,13 +9,12 @@
  * and builds the ZIP in the customer's browser.
  */
 
-const CUSTOMER_ACCOUNT_API_VERSION = "2026-10";
+const CUSTOMER_ACCOUNT_API = "shopify://customer-account/api/2026-10/graphql.json";
 // Keep in sync with MAX_PRODUCTS in app/lib/download-assets/product-ids.js.
 export const MAX_PRODUCTS = 500;
 const MAX_PAGES = 50;
 
-const ORDER_QUERY = `query OrderProducts($id: ID!, $after: String) {
-  order(id: $id) {
+const LINE_ITEMS = `
     name
     lineItems(first: 100, after: $after) {
       nodes {
@@ -24,6 +23,41 @@ const ORDER_QUERY = `query OrderProducts($id: ID!, $after: String) {
       pageInfo {
         hasNextPage
         endCursor
+      }
+    }`;
+
+// Orders the customer placed themselves.
+const ORDER_QUERY = `query OrderProducts($id: ID!, $after: String) {
+  order(id: $id) {${LINE_ITEMS}
+  }
+}`;
+
+// B2B: `order(id:)` returns null for an order another contact (or staff) placed for the
+// company location, although the customer may see it. Those orders are found through
+// the locations of the customer's company contacts.
+const ORDER_LOCATION_QUERY = `query OrderLocation($query: String!) {
+  customer {
+    companyContacts(first: 5) {
+      nodes {
+        locations(first: 50) {
+          nodes {
+            id
+            orders(first: 1, query: $query) {
+              nodes {
+                id
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+const LOCATION_ORDER_QUERY = `query LocationOrderProducts($locationId: ID!, $query: String!, $after: String) {
+  companyLocation(id: $locationId) {
+    orders(first: 1, query: $query) {
+      nodes {${LINE_ITEMS}
       }
     }
   }
@@ -44,41 +78,43 @@ export function appUrl() {
   return String(value).replace(/\/+$/, "");
 }
 
+async function customerAccountQuery(query, variables) {
+  const response = await fetch(CUSTOMER_ACCOUNT_API, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+  });
+  const text = await response.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error(`Customer Account API answered ${response.status}: ${text.slice(0, 300)}`);
+  }
+  // Typically "access denied" when the app has no protected customer data access, or a
+  // scope (customer_read_orders, customer_read_customers, customer_read_companies) has
+  // not been granted on the store yet.
+  if (body.errors && body.errors.length) {
+    throw new Error(`Customer Account API: ${body.errors.map((error) => error.message).join("; ")}`);
+  }
+  return body.data || {};
+}
+
 /**
- * The order name and its unique product IDs (line items of deleted products have none),
- * from the Customer Account API, so B2B permissions are Shopify's own.
- * @param {string} orderId
- * @returns {Promise<{ name: string, productIds: string[] }>}
+ * Reads all line-item pages of one order. `loadPage(after)` returns the order (with
+ * name and lineItems) or null.
+ * @returns {Promise<{ name: string, productIds: string[] } | null>} null when there is no order
  */
-export async function loadOrderProducts(orderId) {
+async function collectProducts(loadPage) {
   const productIds = [];
   const seen = new Set();
   let name = "";
   let after = null;
 
   for (let page = 0; page < MAX_PAGES; page++) {
-    const response = await fetch(`shopify://customer-account/api/${CUSTOMER_ACCOUNT_API_VERSION}/graphql.json`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: ORDER_QUERY, variables: { id: orderId, after } }),
-    });
-    const text = await response.text();
-    let body;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      throw new Error(`Customer Account API answered ${response.status}: ${text.slice(0, 300)}`);
-    }
-    const { data, errors } = body;
-    // Typically "access denied" when the app has no protected customer data access, or
-    // the customer_read_orders scope has not been granted yet.
-    if (errors && errors.length) {
-      throw new Error(`Customer Account API: ${errors.map((error) => error.message).join("; ")}`);
-    }
-
-    const order = data && data.order;
+    const order = await loadPage(after);
     if (!order) {
-      if (page === 0) console.warn(`[order-download-assets] The Customer Account API returned no order for ${orderId}.`);
+      if (page === 0) return null;
       break;
     }
     name = order.name || name;
@@ -96,6 +132,48 @@ export async function loadOrderProducts(orderId) {
   }
 
   return { name, productIds: productIds.slice(0, MAX_PRODUCTS) };
+}
+
+/** The company location (visible to the customer) that has this order, or null. */
+async function findOrderLocation(searchQuery) {
+  const data = await customerAccountQuery(ORDER_LOCATION_QUERY, { query: searchQuery });
+  const contacts = (data.customer && data.customer.companyContacts && data.customer.companyContacts.nodes) || [];
+  for (const contact of contacts) {
+    for (const location of (contact && contact.locations && contact.locations.nodes) || []) {
+      if (location && location.orders && location.orders.nodes.length > 0) return location.id;
+    }
+  }
+  return null;
+}
+
+/**
+ * The order name and its unique product IDs (line items of deleted products have none),
+ * from the Customer Account API, so Shopify's own B2B permissions apply.
+ * @param {string} orderId
+ * @returns {Promise<{ name: string, productIds: string[] }>}
+ */
+export async function loadOrderProducts(orderId) {
+  const own = await collectProducts(async (after) => {
+    const data = await customerAccountQuery(ORDER_QUERY, { id: orderId, after });
+    return data.order || null;
+  });
+  if (own) return own;
+
+  // B2B order placed for one of the customer's company locations.
+  const numericId = String(orderId).split("/").pop();
+  const searchQuery = `id:${numericId}`;
+  const locationId = await findOrderLocation(searchQuery);
+  if (!locationId) {
+    console.warn(`[order-download-assets] Order ${orderId} was not found for this customer or their company locations.`);
+    return { name: "", productIds: [] };
+  }
+
+  const viaLocation = await collectProducts(async (after) => {
+    const data = await customerAccountQuery(LOCATION_ORDER_QUERY, { locationId, query: searchQuery, after });
+    const orders = data.companyLocation && data.companyLocation.orders && data.companyLocation.orders.nodes;
+    return (orders && orders[0]) || null;
+  });
+  return viaLocation || { name: "", productIds: [] };
 }
 
 /** gid://shopify/Product/8012345678901 → "2g0ky5x1ad", joined by dots (see product-ids.js). */
