@@ -13,9 +13,13 @@ export default function Index() {
     <s-page heading="Download images & files">
       <s-section heading="What customers see">
         <s-paragraph>
-          In customer accounts, every order gets a “Download images & files” button in its order actions, on
-          the order list and on the order page. One click opens a new tab that downloads a ZIP with the images
-          and files of all products in the order.
+          In customer accounts, the order page gets a “Download images & files” button. One click opens a new
+          tab that downloads a ZIP with the images and files of all products in the order. It works for B2B
+          orders placed for a company location too.
+        </s-paragraph>
+        <s-paragraph>
+          Setup, once: Online Store → Themes → Customize → Checkout and accounts editor → Order status page →
+          Add app block → “Order download assets” → Save.
         </s-paragraph>
         <s-paragraph>
           The tab lists the products too, so customers can untick products and download again, for example

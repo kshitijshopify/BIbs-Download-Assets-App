@@ -6,7 +6,27 @@ import {
   MAX_PRODUCTS as EXTENSION_MAX_PRODUCTS,
   buildDownloadUrl,
   encodeProductIds as extensionEncode,
+  productIdsFromLines,
 } from "../extensions/order-download-assets/src/download-link.js";
+
+test("product IDs from the order page lines: unique, in order, deleted products skipped", () => {
+  const line = (id) => ({ merchandise: { type: "variant", id: "gid://shopify/ProductVariant/1", product: id ? { id } : undefined } });
+  assert.deepEqual(
+    productIdsFromLines([
+      line("gid://shopify/Product/2"),
+      line(null),
+      line("gid://shopify/Product/1"),
+      line("gid://shopify/Product/2"),
+      null,
+      {},
+    ]),
+    ["gid://shopify/Product/2", "gid://shopify/Product/1"],
+  );
+  assert.deepEqual(productIdsFromLines(undefined), []);
+
+  const many = Array.from({ length: MAX_PRODUCTS + 5 }, (_, i) => line(`gid://shopify/Product/${i + 1}`));
+  assert.equal(productIdsFromLines(many).length, MAX_PRODUCTS);
+});
 
 const GIDS = [
   "gid://shopify/Product/8012345678901",
