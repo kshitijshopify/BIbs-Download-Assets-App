@@ -36,6 +36,34 @@ export function describeError(error) {
     .slice(0, 300);
 }
 
+/**
+ * The body of a failed Admin API response (401/403/5xx). Shopify's GraphQL client does not
+ * read it, so its message (for example why a token was refused) is otherwise lost.
+ */
+export async function readErrorBody(error) {
+  const response =
+    error?.response?.body?.errors?.response ?? error?.body?.errors?.response ?? error?.response?.body?.response;
+  if (!response || typeof response.text !== "function" || response.bodyUsed) return "";
+  try {
+    const text = await response.text();
+    return text
+      .replace(/shp(at|ca|ss|pa|ua)_[A-Za-z0-9]+/g, "[token]")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 300);
+  } catch {
+    return "";
+  }
+}
+
+/** describeError plus the response body, for the page and the logs. */
+export async function describeErrorWithBody(error) {
+  const body = await readErrorBody(error);
+  const text = describeError(error);
+  return body ? `${text} | body: ${body}`.slice(0, 600) : text;
+}
+
 function graphqlMessages(error) {
   const list = error?.body?.errors?.graphQLErrors ?? error?.body?.errors;
   return Array.isArray(list) ? list.map((item) => item?.message).filter(Boolean) : [];

@@ -1,16 +1,39 @@
 /* global process */
-import { useLoaderData } from "react-router";
+import { useFetcher, useLoaderData } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate, unauthenticated } from "../shopify.server";
 import prisma from "../db.server";
 import { missingRenderDisk } from "../database-url.js";
 import { createAdminGraphql, loadDownloadProducts } from "../lib/download-assets/products.server";
-import { describeError, errorReason } from "../lib/download-assets/error-reason";
+import { describeErrorWithBody, errorReason } from "../lib/download-assets/error-reason";
+
+const SELF_TEST_PRODUCTS = `#graphql
+  query DownloadAssetsSelfTestProducts {
+    products(first: 1) {
+      nodes {
+        id
+        title
+      }
+    }
+  }`;
+
+// "Reset stored access": deletes the stored offline access for this shop. The loader that
+// runs right after it gets a new token from Shopify (token exchange), as on first install.
+export const action = async ({ request }) => {
+  const { session } = await authenticate.admin(request);
+  const form = await request.formData();
+  if (form.get("intent") === "reset") {
+    const { count } = await prisma.session.deleteMany({ where: { shop: session.shop, isOnline: false } });
+    console.log(`[admin] Reset stored access for ${session.shop}: ${count} session(s) deleted`);
+    return { reset: true };
+  }
+  return null;
+};
 
 // Opening the app once stores the shop's offline session, which the customer-facing
 // /download page needs to read products (unauthenticated.admin).
 export const loader = async ({ request }) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const offlineSession = await prisma.session.findFirst({
     where: { shop: session.shop, isOnline: false },
     select: { scope: true },
@@ -33,16 +56,17 @@ export const loader = async ({ request }) => {
     sessionStored: Boolean(offlineSession),
     diskMissing: missingRenderDisk(process.env),
     missingScopes,
-    selfTest: offlineSession ? await runSelfTest(session.shop) : [],
+    selfTest: offlineSession ? await runSelfTest(session.shop, admin) : [],
   };
 };
 
 /**
  * Runs the Admin API calls of the customer download page with the same stored access
  * (unauthenticated.admin), so a failure shows here with Shopify's message instead of
- * only in the server logs.
+ * only in the server logs. The first step uses this admin page's own access, to tell a
+ * bad stored token apart from an app-wide problem.
  */
-async function runSelfTest(shop) {
+async function runSelfTest(shop, pageAdmin) {
   const results = [];
   const step = async (label, run) => {
     try {
@@ -50,11 +74,17 @@ async function runSelfTest(shop) {
       results.push({ label, ok: true, note: note || "" });
       return true;
     } catch (error) {
-      console.error(`[self-test] ${label} failed for ${shop}: ${describeError(error)}`, error);
-      results.push({ label, ok: false, note: `${errorReason(error)}: ${describeError(error)}` });
+      const detail = await describeErrorWithBody(error);
+      console.error(`[self-test] ${label} failed for ${shop}: ${detail}`, error);
+      results.push({ label, ok: false, note: `${errorReason(error)}: ${detail}` });
       return false;
     }
   };
+
+  await step("Read products with this admin page's access", async () => {
+    const data = await createAdminGraphql(pageAdmin)(SELF_TEST_PRODUCTS);
+    return data?.products?.nodes?.[0] ? "OK" : "no products";
+  });
 
   let graphql;
   const connected = await step("Stored access", async () => {
@@ -64,16 +94,8 @@ async function runSelfTest(shop) {
   if (!connected) return results;
 
   let productId = null;
-  const productsOk = await step("Read products", async () => {
-    const data = await graphql(`#graphql
-      query DownloadAssetsSelfTestProducts {
-        products(first: 1) {
-          nodes {
-            id
-            title
-          }
-        }
-      }`);
+  const productsOk = await step("Read products with the stored access (download page)", async () => {
+    const data = await graphql(SELF_TEST_PRODUCTS);
     productId = data?.products?.nodes?.[0]?.id || null;
     return productId ? `first product: ${data.products.nodes[0].title}` : "no products";
   });
@@ -102,6 +124,9 @@ async function runSelfTest(shop) {
 
 export default function Index() {
   const { shop, sessionStored, diskMissing, missingScopes, selfTest } = useLoaderData();
+  const fetcher = useFetcher();
+  const resetting = fetcher.state !== "idle";
+  const resetStoredAccess = () => fetcher.submit({ intent: "reset" }, { method: "POST" });
 
   return (
     <s-page heading="Download images & files">
@@ -142,6 +167,17 @@ export default function Index() {
               </s-list-item>
             ))}
           </s-unordered-list>
+          {selfTest.some((result) => !result.ok) ? (
+            <s-stack gap="base">
+              <s-paragraph>
+                If the stored access fails (admin_auth) while this page&apos;s own access works, the stored token is
+                bad: reset it. The app then gets a new one from Shopify and runs the self-test again.
+              </s-paragraph>
+              <s-button onClick={resetStoredAccess} loading={resetting || undefined} disabled={resetting || undefined}>
+                Reset stored access
+              </s-button>
+            </s-stack>
+          ) : null}
         </s-section>
       ) : null}
 

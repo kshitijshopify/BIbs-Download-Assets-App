@@ -184,3 +184,23 @@ test("error details: HTTP status and Shopify messages, no tokens", async () => {
   assert.equal(describeError(gql), "This app is not approved to access the Customer object.");
   assert.equal(describeError(undefined), "");
 });
+
+test("the body of a refused Admin API response is read, without tokens or HTML", async () => {
+  const { readErrorBody, describeErrorWithBody } = await import("../app/lib/download-assets/error-reason.js");
+  const make = (text) =>
+    Object.assign(new Error("Received an error response (403 Forbidden) from Shopify"), {
+      response: {
+        code: 403,
+        statusText: "Forbidden",
+        body: { errors: { networkStatusCode: 403, message: "GraphQL Client: Forbidden", response: new Response(text) } },
+      },
+    });
+
+  assert.equal(
+    await readErrorBody(make('{"errors":"Non-expiring access tokens are no longer accepted. shpat_secret123"}')),
+    '{"errors":"Non-expiring access tokens are no longer accepted. [token]"}',
+  );
+  assert.equal(await readErrorBody(make("<html><body><h1>Access denied</h1></body></html>")), "Access denied");
+  assert.match(await describeErrorWithBody(make("blocked")), /^HTTP 403 Forbidden \| .* \| body: blocked$/);
+  assert.equal(await readErrorBody(new Error("plain")), "");
+});
