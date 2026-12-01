@@ -7,6 +7,7 @@ import { getStrings } from "../../lib/download-assets/strings.server";
 import { TokenError, verifyCustomerSessionToken } from "../../lib/download-assets/session-token.server";
 import { createAdminGraphql, loadDownloadProducts } from "../../lib/download-assets/products.server";
 import { decodeProductIds } from "../../lib/download-assets/product-ids";
+import { errorReason } from "../../lib/download-assets/error-reason";
 import {
   DownloadError,
   buildAssetsZip,
@@ -65,9 +66,16 @@ export const loader = async ({ request }) => {
     const products = await loadDownloadProducts(createAdminGraphql(admin), productIds, { shop });
     return data({ ...base, state: "ready", products }, { headers: PAGE_HEADERS });
   } catch (error) {
-    // SessionNotFoundError here means the app has not been opened in this shop's admin yet.
-    console.error("[download] Could not load the products", { shop, error });
-    return data({ ...base, state: "error" }, { status: 502, headers: PAGE_HEADERS });
+    const reason = errorReason(error);
+    console.error(
+      `[download] Could not load the products for ${shop} (${reason}).` +
+        (reason === "no_session"
+          ? " The app has no session for this shop: open the app once in the shop's Shopify admin" +
+            " (and check that the Render disk at /var/data is attached, or sessions are lost on every deploy)."
+          : ""),
+      error,
+    );
+    return data({ ...base, state: "error", reason }, { status: 502, headers: PAGE_HEADERS });
   }
 };
 
@@ -81,7 +89,7 @@ export const meta = ({ data: loaderData }) => [
 ];
 
 export default function DownloadPage() {
-  const { state, locale, strings, orderName, zipName, products } = useLoaderData();
+  const { state, reason, locale, strings, orderName, zipName, products } = useLoaderData();
 
   return (
     <main className={styles.backdrop} lang={locale}>
@@ -102,7 +110,9 @@ export default function DownloadPage() {
           <ProductDownload strings={strings} products={products} zipName={zipName} />
         ) : (
           <div className={styles.body}>
-            <Notice tone="critical">{strings[state] || strings.error}</Notice>
+            <Notice tone="critical" code={reason}>
+              {strings[state] || strings.error}
+            </Notice>
           </div>
         )}
       </section>
@@ -172,7 +182,12 @@ function ProductDownload({ strings, products, zipName }) {
         } else {
           if (!(error instanceof DownloadError)) console.error("[download-assets]", error);
           setPhase("error");
-          setNotice({ tone: "critical", text: (error instanceof DownloadError && strings[error.code]) || strings.error });
+          setNotice({
+            tone: "critical",
+            text: (error instanceof DownloadError && strings[error.code]) || strings.error,
+            // "files": none of the files could be fetched (see the browser console for the URLs).
+            code: error instanceof DownloadError ? (error.code === "error" ? "files" : null) : "browser",
+          });
         }
       } finally {
         if (controllerRef.current === controller) controllerRef.current = null;
@@ -273,7 +288,9 @@ function ProductDownload({ strings, products, zipName }) {
               </span>
             </div>
           ) : notice ? (
-            <Notice tone={notice.tone}>{notice.text}</Notice>
+            <Notice tone={notice.tone} code={notice.code}>
+              {notice.text}
+            </Notice>
           ) : null}
         </div>
 
@@ -327,12 +344,15 @@ function Thumb({ src }) {
   );
 }
 
-function Notice({ tone, children }) {
+function Notice({ tone, code, children }) {
   const Icon = tone === "success" ? CheckIcon : tone === "info" ? InfoIcon : AlertIcon;
   return (
     <p className={`${styles.notice} ${styles[`notice_${tone}`] || ""}`}>
       <Icon />
-      <span>{children}</span>
+      <span>
+        {children}
+        {code ? <span className={styles.code}>Code: {code}</span> : null}
+      </span>
     </p>
   );
 }

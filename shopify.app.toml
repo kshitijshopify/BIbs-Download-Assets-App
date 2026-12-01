@@ -12,8 +12,11 @@ name = "bibs-download-asset-app"
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
 # read_products, read_files: product images, the custom.download_files metafield and its
 #   files, for the /download page (Admin API).
-# customer_read_orders: order data for the order page block in customer accounts.
-scopes = "read_products,read_files,customer_read_orders"
+# customer_read_orders: the order action button reads the order's line items
+#   (Customer Account API).
+# customer_read_customers, customer_read_companies: B2B orders placed for the customer's
+#   company or company location are found through their company contacts.
+scopes = "read_products,read_files,customer_read_orders,customer_read_customers,customer_read_companies"
 
 [webhooks]
 api_version = "2027-01"

@@ -1,22 +1,28 @@
-# "Download images & files" block on the order page in customer accounts.
+# "Download images & files" in customer accounts.
 # https://shopify.dev/docs/api/customer-account-ui-extensions/latest#configuration
 
 api_version = "2026-10"
 
 [[extensions]]
 name = "Order download assets"
-description = "Download images & files button on the order page"
+description = "Download images & files button for orders in customer accounts"
 handle = "order-download-assets"
 type = "ui_extension"
 uid = "6de59f79-166b-4a8d-6f33-6d4b6e113a91d633e004"
 
-# Block on the order (order status) page. The merchant places it once in the
-# checkout and accounts editor (Order status page → Add app block).
-# Products come from shopify.lines, so it works for B2B orders too.
-# The button links to the app's /download page (src/download-link.js).
+# Main button: order action menu on the order list and the order page (next to "Buy again").
+# Static target: it shows up without being placed in the editor.
+# Products come from the Customer Account API, including B2B company orders.
+[[extensions.targeting]]
+module = "./src/OrderActionMenuItem.jsx"
+target = "customer-account.order.action.menu-item.render"
+
+# Optional backup: a block on the order page, shown only where the merchant places it
+# (checkout and accounts editor → Order status → Add app block). Products come from
+# shopify.lines. Remove the block in the editor if the order action button is enough.
 [[extensions.targeting]]
 module = "./src/OrderStatusBlock.jsx"
 target = "customer-account.order-status.block.render"
 
-# No capabilities: shopify.lines and the session token need none, and the extension
-# makes no network calls of its own.
+# No capabilities: the Customer Account API, shopify.lines and the session token need
+# none, and the extension makes no network calls of its own.

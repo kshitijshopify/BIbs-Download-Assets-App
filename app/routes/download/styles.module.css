@@ -336,6 +336,13 @@
   margin-top: 1px;
 }
 
+.code {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  opacity: 0.75;
+}
+
 .notice_success {
   background: #ecfdf3;
   color: #05603a;
