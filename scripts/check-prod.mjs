@@ -32,6 +32,31 @@ if (!errors.length) {
   }
 }
 
+// The shop sessions must survive deploys: the customer download page needs them.
+if (!errors.length) {
+  const healthUrl = `${config.origin}/health`;
+  try {
+    const response = await fetch(healthUrl, { signal: AbortSignal.timeout(60_000) });
+    if (response.status === 404) {
+      warnings.push(`${healthUrl} is not there yet: Render runs older code. Push the app to GitHub so Render deploys it.`);
+    } else {
+      const health = await response.json();
+      if (health.persistentDisk === false) {
+        errors.push(
+          "Render has no disk at /var/data: every deploy deletes the shop sessions and customer downloads fail " +
+            "(code no_session). Render → web service → Disks → Add disk, mount path /var/data.",
+        );
+      } else if (!health.ok) {
+        errors.push(`${healthUrl} reports a problem: ${JSON.stringify(health)}`);
+      } else {
+        console.log(`Health: database OK${health.persistentDisk ? ", on the /var/data disk" : ""}`);
+      }
+    }
+  } catch (error) {
+    warnings.push(`Could not read ${healthUrl} (${error.message}).`);
+  }
+}
+
 warnings.forEach((warning) => console.warn(`  ! ${warning}`));
 if (errors.length) {
   console.error("\nNot ready to deploy:");
