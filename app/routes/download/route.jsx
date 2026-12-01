@@ -6,8 +6,13 @@ import { unauthenticated } from "../../shopify.server";
 import { getStrings } from "../../lib/download-assets/strings.server";
 import { TokenError, verifyCustomerSessionToken } from "../../lib/download-assets/session-token.server";
 import { createAdminGraphql, loadDownloadProducts } from "../../lib/download-assets/products.server";
-import { decodeProductIds } from "../../lib/download-assets/product-ids";
+import { MAX_PRODUCTS, decodeProductIds } from "../../lib/download-assets/product-ids";
 import { errorReason } from "../../lib/download-assets/error-reason";
+import {
+  OrderAccessError,
+  loadOrderProductsForCustomer,
+  orderGidFromParam,
+} from "../../lib/download-assets/order-products.server";
 import {
   DownloadError,
   buildAssetsZip,
@@ -20,13 +25,18 @@ import {
 import styles from "./styles.module.css";
 
 /**
- * /download?t=<session token>&p=<product ids>&o=<order name>&l=<language>
+ * /download?t=<session token>&p=<product ids>&oid=<order id>&o=<order name>&l=<language>
  *
  * Opened in a new tab by the "Download images & files" order action in customer
  * accounts (extensions/order-download-assets). The loader checks the customer's
  * session token and loads the order's products from the Admin API; the page then
  * builds the ZIP in the browser straight from Shopify's CDN, the same way the theme
  * does on the product and cart pages, and starts the download right away.
+ *
+ * The product IDs come with the link when the extension could read the order. When it
+ * could not (B2B orders placed by another contact or staff), the link carries only the
+ * order ID, and the products are read here after checking that the customer may see
+ * the order (order-products.server.js).
  */
 
 const PAGE_HEADERS = {
@@ -39,12 +49,13 @@ const PAGE_HEADERS = {
 export const loader = async ({ request }) => {
   const url = new URL(request.url);
   const { locale, strings } = getStrings(url.searchParams.get("l"));
-  const orderName = (url.searchParams.get("o") || "").slice(0, 40);
+  let orderName = (url.searchParams.get("o") || "").slice(0, 40);
   const base = { locale, strings, orderName, zipName: zipNameForOrder(orderName) };
 
   let shop;
+  let customerId;
   try {
-    ({ shop } = verifyCustomerSessionToken(url.searchParams.get("t"), {
+    ({ shop, customerId } = verifyCustomerSessionToken(url.searchParams.get("t"), {
       apiKey: process.env.SHOPIFY_API_KEY || "",
       apiSecret: process.env.SHOPIFY_API_SECRET || "",
     }));
@@ -56,22 +67,37 @@ export const loader = async ({ request }) => {
     );
   }
 
-  const productIds = decodeProductIds(url.searchParams.get("p"));
-  if (productIds.length === 0) {
+  let productIds = decodeProductIds(url.searchParams.get("p"));
+  const orderId = orderGidFromParam(url.searchParams.get("oid"));
+  if (productIds.length === 0 && !orderId) {
     return data({ ...base, state: "ready", products: [] }, { headers: PAGE_HEADERS });
   }
 
   try {
     const { admin } = await unauthenticated.admin(shop);
-    const products = await loadDownloadProducts(createAdminGraphql(admin), productIds, { shop });
-    return data({ ...base, state: "ready", products }, { headers: PAGE_HEADERS });
+    const graphql = createAdminGraphql(admin);
+
+    if (productIds.length === 0) {
+      const order = await loadOrderProductsForCustomer(graphql, { orderId, customerId, maxProducts: MAX_PRODUCTS });
+      productIds = order.productIds;
+      orderName = orderName || order.name;
+    }
+
+    const products = await loadDownloadProducts(graphql, productIds, { shop });
+    return data(
+      { ...base, orderName, zipName: zipNameForOrder(orderName), state: "ready", products },
+      { headers: PAGE_HEADERS },
+    );
   } catch (error) {
-    const reason = errorReason(error);
+    const reason = error instanceof OrderAccessError ? error.code : errorReason(error);
     console.error(
       `[download] Could not load the products for ${shop} (${reason}).` +
         (reason === "no_session"
           ? " The app has no session for this shop: open the app once in the shop's Shopify admin" +
             " (and check that the Render disk at /var/data is attached, or sessions are lost on every deploy)."
+          : "") +
+        (reason === "order_not_found"
+          ? " Orders older than 60 days need the read_all_orders scope (Shopify approval for Partner apps)."
           : ""),
       error,
     );

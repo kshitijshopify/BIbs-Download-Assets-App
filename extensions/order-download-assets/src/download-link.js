@@ -14,7 +14,12 @@ export const MAX_PRODUCTS = 500;
 const MAX_PAGES = 50;
 const CUSTOMER_ACCOUNT_API = "shopify://customer-account/api/2026-10/graphql.json";
 
+// Only a shortcut: when the order is not found, the link carries the order ID and the
+// app reads the products itself (app/lib/download-assets/order-products.server.js).
+const MAX_SCAN_PAGES = 2;
+
 const LINE_ITEMS = `
+        id
         name
         lineItems(first: 100, after: $after) {
           nodes {
@@ -80,6 +85,41 @@ const LOCATION_ORDER_QUERY = `query LocationOrderProducts($locationId: ID!, $que
     }
   }
 }`;
+
+// 3. When the "id:" search finds nothing, walk the newest orders of the company and of
+// each location (IDs only) and match the ID ourselves. The order is then read at its
+// position: first: 1 after the cursor of the order before it.
+const scanQuery = (root, idType) => `query Scan${root === "company" ? "Company" : "Location"}Orders($id: ${idType}!, $cursor: String) {
+  ${root}(id: $id) {
+    orders(first: 50, after: $cursor, reverse: true) {
+      edges {
+        cursor
+        node {
+          id
+          name
+        }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+}`;
+
+const orderAtQuery = (root) => `query ${root === "company" ? "Company" : "Location"}OrderAt($id: ID!, $cursor: String, $after: String) {
+  ${root}(id: $id) {
+    orders(first: 1, after: $cursor, reverse: true) {
+      nodes {${LINE_ITEMS}
+      }
+    }
+  }
+}`;
+
+const SOURCES = {
+  company: { scan: scanQuery("company", "ID"), at: orderAtQuery("company"), root: "company" },
+  location: { scan: scanQuery("companyLocation", "ID"), at: orderAtQuery("companyLocation"), root: "companyLocation" },
+};
 
 /**
  * The app URL, set by Shopify CLI at build time: the dev tunnel during `shopify app dev`,
@@ -153,22 +193,71 @@ async function collectProducts(loadPage) {
 const firstOrder = (connection) => (connection && connection.orders && connection.orders.nodes[0]) || null;
 
 /**
- * Where a B2B order is visible to the customer: { companyId } or { locationId }, or null.
- * Also returns what was searched, for the console message when nothing is found.
+ * Where a B2B order is visible to the customer: { companyId } or { locationId }.
+ * Otherwise { searched } with the companies and locations that were searched.
  */
 async function findCompanyOrder(searchQuery) {
   const data = await customerAccountQuery(FIND_COMPANY_ORDER_QUERY, { query: searchQuery });
   const contacts = (data.customer && data.customer.companyContacts && data.customer.companyContacts.nodes) || [];
-  let locations = 0;
+  const sources = [];
+  const seen = new Set();
+  const add = (kind, id) => {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      sources.push({ kind, id });
+    }
+  };
 
   for (const contact of contacts) {
     if (contact && contact.company && firstOrder(contact.company)) return { companyId: contact.company.id };
+    add("company", contact && contact.company && contact.company.id);
     for (const location of (contact && contact.locations && contact.locations.nodes) || []) {
-      locations++;
       if (location && firstOrder(location)) return { locationId: location.id };
+      add("location", location && location.id);
     }
   }
-  return { searched: { contacts: contacts.length, locations } };
+  return {
+    searched: {
+      contacts: contacts.length,
+      locations: sources.filter((source) => source.kind === "location").length,
+      sources,
+    },
+  };
+}
+
+/**
+ * Walks the newest orders of each company and location (up to MAX_SCAN_PAGES pages of
+ * 50) looking for the order ID. Returns { source, cursor } (cursor of the order before
+ * it, null if it is the newest), or { report } describing what was seen.
+ */
+async function scanForOrder(orderId, sources) {
+  const report = [];
+  for (const source of sources) {
+    const config = SOURCES[source.kind];
+    let cursor = null;
+    let count = 0;
+    const names = [];
+
+    for (let page = 0; page < MAX_SCAN_PAGES; page++) {
+      const data = await customerAccountQuery(config.scan, { id: source.id, cursor });
+      const connection = data[config.root] && data[config.root].orders;
+      if (!connection) break;
+
+      let previous = cursor;
+      for (const edge of connection.edges) {
+        count++;
+        if (names.length < 5) names.push(edge.node.name);
+        if (edge.node.id === orderId) return { source, cursor: previous };
+        previous = edge.cursor;
+      }
+      if (!connection.pageInfo.hasNextPage) break;
+      cursor = connection.pageInfo.endCursor;
+    }
+
+    const id = String(source.id).split("/").pop();
+    report.push(`${source.kind} ${id}: ${count} order(s)${names.length ? ` (newest: ${names.join(", ")})` : ""}`);
+  }
+  return { report };
 }
 
 /**
@@ -200,11 +289,27 @@ export async function loadOrderProducts(orderId) {
       return firstOrder(data.companyLocation);
     });
   } else {
-    const { contacts, locations } = found.searched;
-    console.warn(
-      `[order-download-assets] Order ${orderId} was not found: not the customer's own order, and not in ` +
-        `${contacts} company contact(s) / ${locations} location(s).`,
-    );
+    const { contacts, locations, sources } = found.searched;
+    const scanned = await scanForOrder(orderId, sources);
+
+    if (scanned.source) {
+      const config = SOURCES[scanned.source.kind];
+      console.info(
+        `[order-download-assets] Order ${orderId} found in the ${scanned.source.kind}'s order list ` +
+          `(the "id:" search did not match it).`,
+      );
+      result = await collectProducts(async (after) => {
+        const data = await customerAccountQuery(config.at, { id: scanned.source.id, cursor: scanned.cursor, after });
+        const order = firstOrder(data[config.root]);
+        return order && order.id === orderId ? order : null;
+      });
+    } else {
+      console.warn(
+        `[order-download-assets] Order ${orderId} was not found: not the customer's own order, and not in ` +
+          `${contacts} company contact(s) / ${locations} location(s). Order lists seen: ` +
+          `${scanned.report.join("; ") || "none"}.`,
+      );
+    }
   }
   return result || { name: "", productIds: [] };
 }
@@ -239,13 +344,18 @@ export function encodeProductIds(gids) {
 }
 
 /**
+ * `p` (product IDs) is left out when they are not known; the app then reads the order's
+ * products itself from `oid` (the numeric order ID), after checking the customer.
  * @param {string} baseUrl
- * @param {{ token: string, productIds: string[], orderName: string, locale?: string }} options
+ * @param {{ token: string, productIds?: string[], orderId?: string, orderName?: string, locale?: string }} options
  */
-export function buildDownloadUrl(baseUrl, { token, productIds, orderName, locale }) {
+export function buildDownloadUrl(baseUrl, { token, productIds = [], orderId, orderName, locale }) {
   const url = new URL("/download", baseUrl);
   url.searchParams.set("t", token);
-  url.searchParams.set("p", encodeProductIds(productIds));
+  const products = encodeProductIds(productIds);
+  if (products) url.searchParams.set("p", products);
+  const numericOrderId = /(\d+)$/.exec(String(orderId || ""));
+  if (numericOrderId) url.searchParams.set("oid", numericOrderId[1]);
   if (orderName) url.searchParams.set("o", orderName);
   if (locale) url.searchParams.set("l", locale);
   return url.href;

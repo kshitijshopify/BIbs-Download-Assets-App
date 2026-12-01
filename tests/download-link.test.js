@@ -73,6 +73,15 @@ test("buildDownloadUrl puts token, products, order and language in the link", ()
   assert.deepEqual(decodeProductIds(url.searchParams.get("p")), GIDS);
 });
 
+test("without product IDs the link carries only the order ID (the app reads the products)", () => {
+  const url = new URL(
+    buildDownloadUrl("https://app.example.com", { token: "a.b.c", productIds: [], orderId: "gid://shopify/Order/8825636585806" }),
+  );
+  assert.equal(url.searchParams.get("p"), null);
+  assert.equal(url.searchParams.get("oid"), "8825636585806");
+  assert.equal(url.searchParams.get("o"), null);
+});
+
 test("a large order still makes a link well under server URL limits", () => {
   const gids = Array.from({ length: MAX_PRODUCTS }, (_, i) => `gid://shopify/Product/${8_000_000_000_000 + i * 7919}`);
   const href = buildDownloadUrl("https://app.example.com", { token: "x".repeat(800), productIds: gids, orderName: "#1" });

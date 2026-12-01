@@ -26,12 +26,13 @@ export default async () => {
   render(<DownloadAssetsBlock />, document.body);
 };
 
-async function createHref(baseUrl, productIds, orderName) {
+async function createHref(baseUrl, productIds, orderName, orderId) {
   const token = await shopify.sessionToken.get();
   const language = shopify.localization.extensionLanguage.value;
   return buildDownloadUrl(baseUrl, {
     token,
     productIds,
+    orderId,
     orderName,
     locale: language && language.isoCode,
   });
@@ -42,6 +43,7 @@ function DownloadAssetsBlock() {
   const lines = shopify.lines.value;
   const order = shopify.order.value;
   const orderName = (order && order.name) || "";
+  const orderId = (order && order.id) || "";
   const productIds = useMemo(() => productIdsFromLines(lines), [lines]);
   const [href, setHref] = useState("");
 
@@ -53,7 +55,7 @@ function DownloadAssetsBlock() {
 
     let active = true;
     const refresh = () =>
-      createHref(baseUrl, productIds, orderName)
+      createHref(baseUrl, productIds, orderName, orderId)
         .then((value) => active && setHref(value))
         .catch((error) =>
           console.warn(`[order-download-assets] Could not create the download link: ${(error && error.message) || error}`),
@@ -65,7 +67,7 @@ function DownloadAssetsBlock() {
       active = false;
       clearInterval(timer);
     };
-  }, [baseUrl, productIds, orderName]);
+  }, [baseUrl, productIds, orderName, orderId]);
 
   if (!href) return null;
 

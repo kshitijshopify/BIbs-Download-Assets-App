@@ -97,17 +97,58 @@ test("B2B order of one of the contact's company locations", async (t) => {
   assert.deepEqual(calls.map((c) => c.name), ["OwnOrderProducts", "FindCompanyOrder", "LocationOrderProducts"]);
 });
 
-test("not found anywhere: no products, and the console says what was searched", async (t) => {
+const edges = (ids, { next = null } = {}) => ({
+  edges: ids.map((id, i) => ({ cursor: `cur-${id}`, node: { id, name: `DIST${1000 + i}` } })),
+  pageInfo: { hasNextPage: Boolean(next), endCursor: next },
+});
+
+test("the id: search finds nothing, but the order is in a location's order list (scan)", async (t) => {
+  const LOC = "gid://shopify/CompanyLocation/77";
+  const calls = mockCustomerAccountApi(t, {
+    OwnOrderProducts: () => ({ data: { order: null } }),
+    FindCompanyOrder: () => ({
+      data: { customer: { companyContacts: { nodes: [contact({ locations: [["gid://shopify/CompanyLocation/1", false], [LOC, false]] })] } } },
+    }),
+    ScanCompanyOrders: () => ({ data: { company: { orders: edges(["gid://shopify/Order/1"]) } } }),
+    ScanLocationOrders: ({ id, cursor }) => {
+      if (id !== LOC) return { data: { companyLocation: { orders: edges([]) } } };
+      return cursor
+        ? { data: { companyLocation: { orders: edges(["gid://shopify/Order/5", ORDER]) } } }
+        : { data: { companyLocation: { orders: edges(["gid://shopify/Order/9"], { next: "page2" }) } } };
+    },
+    LocationOrderAt: ({ id, cursor }) => {
+      assert.equal(id, LOC);
+      // The order right after Order/5 on the second page.
+      assert.equal(cursor, "cur-gid://shopify/Order/5");
+      return { data: { companyLocation: { orders: { nodes: [{ id: ORDER, ...page(["gid://shopify/Product/7"]) }] } } } };
+    },
+  });
+  const info = t.mock.method(console, "info", () => {});
+
+  assert.deepEqual(await loadOrderProducts(ORDER), { name: "DIST1850", productIds: ["gid://shopify/Product/7"] });
+  assert.match(info.mock.calls[0].arguments[0], /found in the location's order list/);
+  assert.deepEqual(
+    calls.map((c) => c.name),
+    ["OwnOrderProducts", "FindCompanyOrder", "ScanCompanyOrders", "ScanLocationOrders", "ScanLocationOrders", "ScanLocationOrders", "LocationOrderAt"],
+  );
+});
+
+test("not found anywhere: no products, and the console lists the order lists it saw", async (t) => {
   mockCustomerAccountApi(t, {
     OwnOrderProducts: () => ({ data: { order: null } }),
     FindCompanyOrder: () => ({
       data: { customer: { companyContacts: { nodes: [contact({ locations: [["gid://shopify/CompanyLocation/1", false]] })] } } },
     }),
+    ScanCompanyOrders: () => ({ data: { company: { orders: edges(["gid://shopify/Order/1", "gid://shopify/Order/2"]) } } }),
+    ScanLocationOrders: () => ({ data: { companyLocation: { orders: edges([]) } } }),
   });
   const warn = t.mock.method(console, "warn", () => {});
 
   assert.deepEqual(await loadOrderProducts(ORDER), { name: "", productIds: [] });
-  assert.match(warn.mock.calls[0].arguments[0], /1 company contact\(s\) \/ 1 location\(s\)/);
+  const message = warn.mock.calls[0].arguments[0];
+  assert.match(message, /1 company contact\(s\) \/ 1 location\(s\)/);
+  assert.match(message, /company 5: 2 order\(s\) \(newest: DIST1000, DIST1001\)/);
+  assert.match(message, /location 1: 0 order\(s\)/);
 });
 
 test("API errors are thrown with Shopify's message (missing scope, protected data)", async (t) => {

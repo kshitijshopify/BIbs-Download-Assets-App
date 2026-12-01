@@ -11,14 +11,20 @@
 
 Where the products come from:
 
-- Order action button: the Customer Account API, in this order
+- Order action button: shown for **every** order Shopify renders it on (only orders the
+  customer may see). It first tries the Customer Account API:
   1. `order(id:)`, for orders the customer placed themselves;
-  2. for B2B, `customer.companyContacts`: the order in `company.orders` (main contacts see
-     every company order) or in `locations.orders`, found with `query: "id:<order id>"`,
-     then its line items through `company(id:)` / `companyLocation(id:)`.
-  Scopes: `customer_read_orders`, `customer_read_customers`, `customer_read_companies`.
-  If nothing is found, the console says how many contacts and locations were searched.
+  2. for B2B, `customer.companyContacts`: the order in `company.orders` or
+     `locations.orders` (`query: "id:<order id>"`, then a scan of the newest 100 orders).
+  When found, the link carries the product IDs (`p`). When not, it carries only the order
+  ID (`oid`), and the app's `/download` page reads the order with the Admin API after
+  checking that the customer (session token `sub`) is the order's customer or a contact
+  of its company (`app/lib/download-assets/order-products.server.js`).
 - Order page block: `shopify.lines`, the lines of the order on the page.
+
+Scopes: `customer_read_orders`, `customer_read_customers`, `customer_read_companies`
+(extension) and `read_orders`, `read_customers`, `read_companies` (app). Orders older than
+60 days read by the app also need `read_all_orders`, which Shopify approves on request.
 
 The button links to `<APP_URL>/download?t=<session token>&p=<product ids>&o=<order>&l=<language>`
 and opens it in a new tab. The session token lasts five minutes, so the link is refreshed

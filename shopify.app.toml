@@ -16,7 +16,11 @@ name = "bibs-download-asset-app"
 #   (Customer Account API).
 # customer_read_customers, customer_read_companies: B2B orders placed for the customer's
 #   company or company location are found through their company contacts.
-scopes = "read_products,read_files,customer_read_orders,customer_read_customers,customer_read_companies"
+# read_orders, read_customers, read_companies: when the button could not read the order,
+#   the /download page reads it with the Admin API and checks that the customer is the
+#   order's customer or a contact of its company. Orders older than 60 days also need
+#   read_all_orders (Shopify approval: Dev Dashboard → Settings → Access requests).
+scopes = "read_products,read_files,read_orders,read_customers,read_companies,customer_read_orders,customer_read_customers,customer_read_companies"
 
 [webhooks]
 api_version = "2027-01"
