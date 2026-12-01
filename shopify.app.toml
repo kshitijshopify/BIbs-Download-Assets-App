@@ -1,7 +1,10 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "fc0d714a45db6af7215109bfb2294374"
-application_url = "https://example.com"
+# Production (Render). `shopify app dev` still uses its own tunnel URL
+# (automatically_update_urls_on_dev). If Render gives another URL, change it here, in
+# redirect_urls and in render-setup/web-service.env; `npm run check:prod` compares them.
+application_url = "https://bibs-download-asset-app.onrender.com"
 embedded = true
 name = "bibs-download-asset-app"
 
@@ -25,7 +28,7 @@ api_version = "2027-01"
   topics = [ "app/scopes_update" ]
 
 [auth]
-redirect_urls = [ "https://example.com/api/auth" ]
+redirect_urls = [ "https://bibs-download-asset-app.onrender.com/api/auth" ]
 
 [build]
 include_config_on_deploy = true

@@ -3,4 +3,5 @@ roles = ["frontend", "backend"]
 webhooks_path = "/webhooks/app/uninstalled"
 [commands]
 predev = "npm exec prisma generate"
-dev = "npm exec prisma migrate deploy && npm exec react-router dev"
+# setup-db.mjs fills in DATABASE_URL (prisma/dev.sqlite locally) and runs the migrations.
+dev = "node scripts/setup-db.mjs && npm exec react-router dev"

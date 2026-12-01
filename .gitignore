@@ -16,6 +16,9 @@ database.sqlite
 .env
 .env.*
 
+# Render setup with secrets (local only)
+/render-setup/
+
 
 
 
